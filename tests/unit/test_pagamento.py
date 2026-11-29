@@ -130,3 +130,4 @@ def test_painel_marca_como_paga_e_filtra(client: TestClient, admin_headers: dict
     assert "bill.paid" in events and "bill.reopened" in events
     html = client.get("/painel").text
     assert "Marcar como paga" in html and 'name="payment"' in html and "/payment" in html
+    assert "tr.linha-paga td" in html and "tr.linha-vencida td" in html  # linha inteira verde / vermelha
