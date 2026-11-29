@@ -2,20 +2,26 @@
 # Usado junto com o docker-compose.yml:  ./publicar.sh  (não rode à mão)
 # - banco, RabbitMQ e Redis ficam fechados (sem portas abertas) e com senhas fortes do .env
 # - a API só escuta em 127.0.0.1:8010; quem atende a internet é o proxy (Caddy deste arquivo ou o nginx da VM)
+x-servidor-env: &servidor-env
+  HUB_ENV: prod
+  HUB_RABBITMQ_URL: amqp://hub:${HUB_RABBITMQ_PASSWORD:?rode ./publicar.sh}@rabbitmq:5672/
+  HUB_REDIS_URL: redis://:${HUB_REDIS_PASSWORD:?rode ./publicar.sh}@redis:6379/0
+  HUB_DATABASE_URL: postgresql+psycopg://hub:${HUB_DB_PASSWORD:?rode ./publicar.sh}@postgres:5432/hub
 x-servidor: &servidor
-  environment:
-    HUB_ENV: prod
-    HUB_RABBITMQ_URL: amqp://hub:${HUB_RABBITMQ_PASSWORD:?rode ./publicar.sh}@rabbitmq:5672/
-    HUB_REDIS_URL: redis://:${HUB_REDIS_PASSWORD:?rode ./publicar.sh}@redis:6379/0
-    HUB_DATABASE_URL: postgresql+psycopg://hub:${HUB_DB_PASSWORD:?rode ./publicar.sh}@postgres:5432/hub
+  environment: *servidor-env
   volumes: [./logs:/app/logs]
 
 services:
+  # A API usa a imagem "servidor": tem o navegador do botão Conectar, que aparece dentro do painel.
   api:
     <<: *servidor
+    build: { context: ., dockerfile: docker/Dockerfile, target: servidor }
+    image: hub-billing:servidor
+    environment: { <<: *servidor-env, HUB_PORTAL_LOGIN: painel }
+    shm_size: 1gb
     ports: !override ["127.0.0.1:${HUB_PORT:-8010}:8000"]
-    command: ["uvicorn", "hub_billing.api.app:create_production_app", "--factory", "--host", "0.0.0.0",
-              "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    command: ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24", "uvicorn", "hub_billing.api.app:create_production_app",
+              "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
   worker-collector:  { <<: *servidor }
   worker-normalizer: { <<: *servidor }
   worker-grouper:    { <<: *servidor }

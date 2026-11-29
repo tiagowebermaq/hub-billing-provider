@@ -34,6 +34,7 @@ Depois de cada merge: `./atualizar.sh` (baixa do GitHub e republica). Para parar
 Logs dos workers: pasta `logs/` do hub.
 
 ## Pede atenção
-- **Conectar RGE/Corsan**: o botão abre um navegador na máquina onde o hub roda. No servidor isso não funciona;
-  até a mudança "logar no PC e enviar a sessão ao servidor", conecte os portais no PC antes de exportar os dados.
+- **Conectar RGE/Corsan**: no servidor, o portal abre **dentro do painel**, de qualquer computador, sem instalar nada.
+  O navegador roda na VM (tela virtual) e o painel mostra a tela e repassa cliques e teclas. O que a pessoa digita
+  passa pelo hub só a caminho do portal: não é guardado nem vai para os logs. No PC continua abrindo uma janela.
 - Precisa de Docker com Compose 2.24 ou mais novo (`docker compose version`).

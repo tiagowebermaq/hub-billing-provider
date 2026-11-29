@@ -74,3 +74,16 @@ def test_painel_tem_aba_de_webhooks(client: TestClient) -> None:
     for trecho in ('data-tab="webhooks"', 'id="f-webhook"', "/api/v1/webhooks", "/api/v1/webhooks/deliveries",
                    "webhooks:manage", "não aparece de novo"):
         assert trecho in html, trecho
+
+
+def test_painel_nao_repete_nomes_no_script() -> None:
+    """Um nome declarado duas vezes no topo do script quebra o painel inteiro (nem o login funciona)."""
+    import re
+    from collections import Counter
+    from importlib.resources import files
+
+    html = files("hub_billing.web").joinpath("painel.html").read_text(encoding="utf-8")
+    nomes = re.findall(r"^(?:const|let|var|async function|function)\s+([A-Za-z_$][\w$]*)", html, re.MULTILINE)
+    repetidos = [n for n, c in Counter(nomes).items() if c > 1]
+    assert not repetidos, repetidos
+    assert 'id="tela-img"' in html and "/tela`" in html and "/acao`" in html  # login do portal dentro do painel

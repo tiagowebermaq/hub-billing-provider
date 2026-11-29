@@ -36,7 +36,7 @@ chmod 600 .env
 mkdir -p logs && chmod 777 logs
 
 echo "== 2/5 Construindo e subindo banco, RabbitMQ e Redis"
-compose build -q api
+compose build -q
 compose up -d postgres rabbitmq redis --wait
 
 echo "== 3/5 Dados do PC"

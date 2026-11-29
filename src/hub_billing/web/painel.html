@@ -50,6 +50,11 @@ button.sec{background:var(--field);color:var(--ink);border-color:var(--line)}
 button.sec:hover{border-color:var(--brand)}
 header button.sec{background:transparent;border-color:rgba(255,255,255,.7);color:var(--bar-ink)}
 header button.sec:hover{background:rgba(255,255,255,.12);border-color:#fff}
+#tela-portal{margin-top:14px}
+#tela-portal .barra{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+#tela-portal .barra input{flex:1 1 220px;min-width:0;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--field);color:var(--ink)}
+#tela-img{display:block;width:100%;max-width:1280px;aspect-ratio:1280/800;border:2px solid var(--brand);border-radius:8px;background:var(--row-alt);cursor:pointer;outline:none;object-fit:contain}
+#tela-img:focus{box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 40%,transparent)}
 .msg{margin-top:10px;color:var(--muted)}.msg.bad{color:var(--bad)}.msg.ok{color:var(--ok)}
 .empty{color:var(--muted);padding:14px}
 h3.sub{flex-basis:100%;margin:8px 0 0;font-size:13px;color:var(--muted);font-weight:600}
@@ -265,12 +270,20 @@ a.link:hover,button.link:hover{text-decoration:underline}
       </div>
       <div class="card">
         <h2>Conectar portais</h2>
-        <p class="msg">Ao clicar, o portal abre numa janela do navegador neste computador. Entre com o seu usuário, senha e código; o hub guarda só a sessão, cifrada. A senha não passa pelo hub.</p>
+        <p class="msg">Ao clicar, o portal da concessionária abre para você entrar com o seu usuário, senha e código. O hub guarda só a sessão, cifrada; a senha não é guardada.</p>
         <div class="row" id="conectar">
           <button class="pri" type="button" data-provider="cpfl" data-distributor="rge">Conectar RGE (energia)</button>
           <button class="pri" type="button" data-provider="aegea" data-distributor="corsan">Conectar Corsan (água)</button>
         </div>
         <div class="msg" id="m-conectar"></div>
+        <div id="tela-portal" hidden>
+          <div class="barra">
+            <button class="sec" type="button" id="tela-voltar">Voltar página</button>
+            <input id="tela-texto" placeholder="Ou digite/cole aqui e clique em Enviar texto" autocomplete="off">
+            <button class="sec" type="button" id="tela-enviar">Enviar texto</button>
+          </div>
+          <img id="tela-img" tabindex="0" alt="Portal aberto no servidor: clique e digite aqui como num navegador">
+        </div>
       </div>
       <div class="card scroll">
         <h2>Sessões dos portais</h2>
@@ -465,12 +478,80 @@ async function loadPortais() {
 const PORTAIS = {cpfl: "RGE", aegea: "Corsan"};
 const pausa = ms => new Promise(r => setTimeout(r, ms));
 
+// Tela do portal no painel (hub no servidor): o navegador roda lá; aqui mostramos as fotos e repassamos clique e teclado.
+const telaPortal = {job: null, url: null};
+const TECLAS = new Set(["Enter", "Backspace", "Tab", "Escape", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+  "Home", "End", "PageUp", "PageDown"]);
+let digitando = "", envioTexto = null;
+async function acao(dados) {
+  if (!telaPortal.job) return;
+  try { await api(`/api/v1/providers/connect/${telaPortal.job}/acao`, {method: "POST", json: dados}); } catch (err) { /* login terminou */ }
+}
+function digitar(txt) {
+  digitando += txt;
+  clearTimeout(envioTexto);
+  envioTexto = setTimeout(() => { const t = digitando; digitando = ""; if (t) acao({tipo: "texto", texto: t}); }, 120);
+}
+async function mostrarTela(jobId) {
+  telaPortal.job = jobId;
+  $("#tela-portal").hidden = false;
+  const img = $("#tela-img");
+  img.focus();
+  while (telaPortal.job === jobId) {
+    try {
+      const res = await fetch(`/api/v1/providers/connect/${jobId}/tela`, {headers: {Authorization: `Bearer ${token}`}});
+      if (res.status === 200) {
+        const url = URL.createObjectURL(await res.blob());
+        img.src = url;
+        if (telaPortal.url) URL.revokeObjectURL(telaPortal.url);
+        telaPortal.url = url;
+      } else if (res.status === 404) break;
+    } catch (e) { /* hub reiniciando: tenta de novo */ }
+    await pausa(350);
+  }
+}
+function esconderTela() { telaPortal.job = null; $("#tela-portal").hidden = true; }
+$("#tela-img").addEventListener("click", e => {
+  const img = e.currentTarget, r = img.getBoundingClientRect();
+  img.focus();
+  acao({tipo: "clique", x: Math.round((e.clientX - r.left) * 1280 / r.width), y: Math.round((e.clientY - r.top) * 800 / r.height)});
+});
+$("#tela-img").addEventListener("wheel", e => { e.preventDefault(); acao({tipo: "rolar", dy: e.deltaY}); }, {passive: false});
+$("#tela-img").addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") return;  // colar: tratado no evento paste
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key.length === 1) { e.preventDefault(); digitar(e.key); return; }
+  const tecla = e.key === "Tab" && e.shiftKey ? "Shift+Tab" : e.key;
+  if (TECLAS.has(e.key)) {
+    e.preventDefault();
+    clearTimeout(envioTexto);
+    const t = digitando; digitando = "";
+    (t ? acao({tipo: "texto", texto: t}) : Promise.resolve()).then(() => acao({tipo: "tecla", texto: tecla}));
+  }
+});
+document.addEventListener("paste", e => {
+  if (document.activeElement !== $("#tela-img")) return;
+  const t = e.clipboardData.getData("text");
+  if (t) { e.preventDefault(); digitar(t); }
+});
+$("#tela-voltar").addEventListener("click", () => acao({tipo: "voltar"}));
+$("#tela-enviar").addEventListener("click", () => {
+  const campo = $("#tela-texto");
+  if (campo.value) acao({tipo: "texto", texto: campo.value});
+  campo.value = "";
+  $("#tela-img").focus();
+});
+$("#tela-texto").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("#tela-enviar").click(); } });
+
 async function conectar(provider, distributor) {
   const nome = PORTAIS[provider] || provider;
   document.querySelectorAll("[data-provider]").forEach(b => b.disabled = true);
   try {
     let job = await api(`/api/v1/providers/${provider}/connect`, {method: "POST", json: {distributor: distributor || null}});
-    say("#m-conectar", `Abrimos o portal da ${nome} numa janela do navegador. Entre com usuário, senha e código; esta tela atualiza sozinha.`);
+    if (job.painel) {
+      say("#m-conectar", `O portal da ${nome} abre logo abaixo. Clique nos campos e digite usuário, senha e código como num navegador; quando o login terminar, a tela some sozinha.`);
+      mostrarTela(job.id);
+    } else say("#m-conectar", `Abrimos o portal da ${nome} numa janela do navegador. Entre com usuário, senha e código; esta tela atualiza sozinha.`);
     let falhas = 0;  // tolera o hub reiniciando por alguns segundos
     while (job.status === "aguardando") {
       await pausa(3000);
@@ -480,7 +561,7 @@ async function conectar(provider, distributor) {
     if (job.status === "conectado") say("#m-conectar", `${nome} conectada. Já dá para iniciar a coleta.`, "ok");
     else say("#m-conectar", `Não foi possível conectar a ${nome}: ${job.error}`, "bad");
   } catch (err) { say("#m-conectar", err.message, "bad"); }
-  finally { document.querySelectorAll("[data-provider]").forEach(b => b.disabled = false); loadPortais(); }
+  finally { esconderTela(); document.querySelectorAll("[data-provider]").forEach(b => b.disabled = false); loadPortais(); }
 }
 
 const PERFIS = {operador: "Operador", consulta: "Consulta"};

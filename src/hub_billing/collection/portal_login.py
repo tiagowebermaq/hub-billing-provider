@@ -1,8 +1,11 @@
 """Login assistido nos portais das concessionárias.
 
-Abre o portal num navegador no PC onde o hub roda; o usuário entra com usuário, senha e código de verificação, e
-aqui capturamos só o token de acesso da sessão. A senha nunca passa pelo hub. Usado pelo botão "Conectar" do painel
-e pelo tools/login_portal.py.
+Abre o portal num navegador na máquina onde o hub roda; o usuário entra com usuário, senha e código de verificação,
+e aqui capturamos só a sessão (token ou cookies). Usado pelo botão "Conectar" do painel e pelo tools/login_portal.py.
+
+Dois modos (HUB_PORTAL_LOGIN): "janela" abre uma janela do navegador no PC do hub e a senha nunca passa pelo hub;
+"painel" (servidor) roda o navegador no servidor e mostra a tela dentro do painel (ver tela.py), e o que a pessoa
+digita passa pelo hub só a caminho do portal, sem ser guardado.
 """
 from __future__ import annotations
 
@@ -17,6 +20,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from hub_billing.collection.tela import ALTURA, LARGURA, TelaRemota
 
 PORTALS = {
     "cpfl": "https://servicosonline.cpfl.com.br/agencia-webapp/",
@@ -232,7 +237,8 @@ def storage_keys(page: Any) -> list[str]:
     return [f"{where}:{key}{_shape(value)}" for where, key, value in _storage(page)]
 
 
-def capture(provider: str, timeout_s: int = LOGIN_TIMEOUT_S) -> dict[str, Any]:  # pragma: no cover - abre navegador
+def capture(provider: str, timeout_s: int = LOGIN_TIMEOUT_S,
+            tela: TelaRemota | None = None) -> dict[str, Any]:  # pragma: no cover - abre navegador
     from playwright.sync_api import sync_playwright
 
     seen = Seen()
@@ -242,7 +248,8 @@ def capture(provider: str, timeout_s: int = LOGIN_TIMEOUT_S) -> dict[str, Any]: 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=False)
         try:
-            context = browser.new_context(locale="pt-BR")
+            context = (browser.new_context(locale="pt-BR", viewport={"width": LARGURA, "height": ALTURA})
+                       if tela else browser.new_context(locale="pt-BR"))
             context.add_init_script(FAIXA_JS)
             context.on("response", lambda r: pending.append(r))  # lidas no laço abaixo, fora do evento
             context.new_page().goto(PORTALS[provider])
@@ -274,11 +281,18 @@ def capture(provider: str, timeout_s: int = LOGIN_TIMEOUT_S) -> dict[str, Any]: 
                         return data
                 _diag_hint(provider, seen, keys)  # sempre atualizado, mesmo se a janela for fechada à força
                 try:
-                    context.pages[0].wait_for_timeout(2000)
+                    if tela is None:
+                        context.pages[0].wait_for_timeout(2000)
+                    else:  # tela no painel: repassa cliques e teclas e atualiza a foto várias vezes por segundo
+                        for _ in range(20):
+                            tela.pump(context.pages[-1])
+                            context.pages[-1].wait_for_timeout(100)
                 except Exception:  # janela fechada durante a espera
                     if not browser.is_connected() or not context.pages:
                         raise LoginTimeout(closed + _diag_hint(provider, seen, keys)) from None
         finally:
+            if tela is not None:
+                tela.encerrar()
             if browser.is_connected():
                 browser.close()
     raise LoginTimeout(f"o login não foi concluído em {timeout_s // 60} minutos. " + _diag_hint(provider, seen, keys))
@@ -299,9 +313,15 @@ class LoginJob:
     distributor: str | None
     status: str = "aguardando"  # aguardando -> conectado | erro
     error: str | None = None
+    tela: TelaRemota | None = field(default=None, repr=False)
+
+    @property
+    def painel(self) -> bool:
+        """O login aparece dentro do painel (servidor) em vez de numa janela no PC do hub."""
+        return self.tela is not None
 
 
-Capture = Callable[[str, int], dict[str, Any]]
+Capture = Callable[..., dict[str, Any]]  # (provider, timeout_s) ou, no modo painel, (provider, timeout_s, tela)
 OnSuccess = Callable[[str, str | None, dict[str, Any]], None]
 
 
@@ -309,8 +329,9 @@ class PortalLogins:
     """Logins disparados pelo painel. Cada um roda numa thread, porque o usuário leva minutos para entrar."""
 
     def __init__(self, on_success: OnSuccess, capture_fn: Capture | None = None,
-                 timeout_s: int = LOGIN_TIMEOUT_S) -> None:
+                 timeout_s: int = LOGIN_TIMEOUT_S, painel: bool = False) -> None:
         self.on_success = on_success
+        self.painel = painel
         self.capture_fn = capture_fn or capture
         self.timeout_s = timeout_s
         self._jobs: dict[str, LoginJob] = {}
@@ -322,7 +343,7 @@ class PortalLogins:
         with self._lock:
             if any(j.provider == provider and j.status == "aguardando" for j in self._jobs.values()):
                 raise RuntimeError("já existe uma janela de login aberta para este portal")
-            job = LoginJob(str(uuid.uuid4()), provider, distributor)
+            job = LoginJob(str(uuid.uuid4()), provider, distributor, tela=TelaRemota() if self.painel else None)
             self._jobs[job.id] = job
         threading.Thread(target=self._run, args=(job,), daemon=True, name=f"login-{provider}").start()
         return job
@@ -332,10 +353,16 @@ class PortalLogins:
 
     def _run(self, job: LoginJob) -> None:
         try:
-            data = self.capture_fn(job.provider, self.timeout_s)
+            if job.tela is None:
+                data = self.capture_fn(job.provider, self.timeout_s)
+            else:
+                data = self.capture_fn(job.provider, self.timeout_s, job.tela)
             self.on_success(job.provider, job.distributor, data)
             job.status = "conectado"
         except ImportError:
             job.status, job.error = "erro", "navegador não instalado: rode o iniciar.bat"
         except Exception as exc:  # o painel mostra o motivo ao usuário
             job.status, job.error = "erro", str(exc) or exc.__class__.__name__
+        finally:
+            if job.tela is not None:
+                job.tela.encerrar()
