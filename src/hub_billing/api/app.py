@@ -20,6 +20,7 @@ from hub_billing.api.deps import current_user, get_app_settings, get_store, requ
 from hub_billing.api.users import User, UserStore
 from hub_billing.collection.invoice import InvoiceParseError
 from hub_billing.collection.portal_login import Capture, PortalLogins
+from hub_billing.collection.tela import AcaoInvalida
 from hub_billing.core import correlation
 from hub_billing.core.config import Settings, get_settings
 from hub_billing.core.security import create_token, hash_password, verify_password
@@ -129,6 +130,20 @@ class LoginJobOut(BaseModel):
     distributor: str | None
     status: str
     error: str | None = None
+    painel: bool = False  # o login aparece dentro do painel (tela do navegador do servidor)
+
+    @classmethod
+    def of(cls, job: Any) -> LoginJobOut:
+        return cls(id=job.id, provider=job.provider, distributor=job.distributor, status=job.status, error=job.error,
+                   painel=job.painel)
+
+
+class TelaAcaoIn(BaseModel):
+    tipo: Literal["clique", "texto", "tecla", "rolar", "voltar"]
+    x: float = 0
+    y: float = 0
+    texto: str = ""
+    dy: float = 0
 
 
 class CloseBatchesIn(BaseModel):
@@ -195,7 +210,7 @@ def create_app(settings: Settings | None = None, publisher: Publisher | None = N
         lambda provider, distributor, data: db_.save_session(
             provider, distributor, data,
             datetime.fromisoformat(data["expires_at"]) if data.get("expires_at") else None),
-        portal_capture)
+        portal_capture, painel=settings.portal_login == "painel")
     db: Repository = app.state.repo
     mail_factory: ClientFactory = mail_client or client_factory(db)
 
@@ -339,14 +354,15 @@ def create_app(settings: Settings | None = None, publisher: Publisher | None = N
     @app.post("/api/v1/providers/{provider}/connect", response_model=LoginJobOut, status_code=202)
     async def connect_provider(provider: str, body: ConnectIn,
                                _: Annotated[User, Depends(require(Permission.CREDENTIALS_WRITE))]) -> LoginJobOut:
-        """Abre o portal num navegador no PC do hub para o usuário entrar; a sessão é salva cifrada ao concluir."""
+        """Abre o portal num navegador na máquina do hub (no servidor, a tela aparece no painel); a sessão é salva
+        cifrada ao concluir."""
         try:
             job = app.state.portal_logins.start(provider, body.distributor)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-        return LoginJobOut(**vars(job))
+        return LoginJobOut.of(job)
 
     @app.get("/api/v1/providers/connect/{job_id}", response_model=LoginJobOut)
     async def connect_status(job_id: str,
@@ -354,7 +370,31 @@ def create_app(settings: Settings | None = None, publisher: Publisher | None = N
         job = app.state.portal_logins.get(job_id)
         if job is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "login não encontrado")
-        return LoginJobOut(**vars(job))
+        return LoginJobOut.of(job)
+
+    def tela_do_login(job_id: str) -> Any:
+        job = app.state.portal_logins.get(job_id)
+        if job is None or job.tela is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "login sem tela no painel")
+        return job.tela
+
+    @app.get("/api/v1/providers/connect/{job_id}/tela")
+    async def connect_screen(job_id: str,
+                             _: Annotated[User, Depends(require(Permission.CREDENTIALS_WRITE))]) -> Response:
+        """Foto atual do portal aberto no servidor (JPEG). 204 enquanto o navegador ainda está abrindo."""
+        foto = tela_do_login(job_id).foto()
+        if foto is None:
+            return Response(status_code=204)
+        return Response(foto, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/providers/connect/{job_id}/acao", status_code=204)
+    async def connect_action(job_id: str, body: TelaAcaoIn,
+                             _: Annotated[User, Depends(require(Permission.CREDENTIALS_WRITE))]) -> None:
+        """Clique, rolagem ou tecla feitos na tela do painel, repassados ao portal. Nada disso é guardado."""
+        try:
+            tela_do_login(job_id).enviar(body.model_dump())
+        except AcaoInvalida as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get("/api/v1/providers/sessions")
     async def provider_sessions(_: Annotated[User, Depends(require(Permission.CREDENTIALS_WRITE))]) -> list[dict[str, object]]:

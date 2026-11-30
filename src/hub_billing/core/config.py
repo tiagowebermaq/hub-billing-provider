@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     rental_api_secret: str = ""
     rental_timeout_seconds: float = 15.0
     aegea_apim_key: str = ""
+    # Login dos portais (botão Conectar): "janela" abre o navegador no PC do hub; "painel" (servidor) mostra o
+    # navegador do servidor dentro do painel, sem instalar nada na máquina de quem usa
+    portal_login: str = "janela"
     idempotency_ttl_seconds: int = 7 * 24 * 3600
     webhook_timeout_seconds: float = 10.0
     # Caixa que recebe as faturas por e-mail (IMAP). O cadastro feito no painel (aba E-mail) tem prioridade.
