@@ -6,7 +6,8 @@ import logging
 from collections.abc import Awaitable, Callable
 
 import aio_pika
-from aio_pika.abc import AbstractChannel, AbstractIncomingMessage
+from aio_pika.abc import AbstractChannel, AbstractIncomingMessage, AbstractRobustConnection
+from aio_pika.exceptions import AMQPError
 
 from hub_billing.core import correlation
 from hub_billing.messaging import topology
@@ -14,6 +15,37 @@ from hub_billing.messaging.envelope import Envelope
 
 log = logging.getLogger(__name__)
 Handler = Callable[[Envelope], Awaitable[None]]
+Connect = Callable[[str], Awaitable[AbstractRobustConnection]]
+
+CONNECT_WAIT_SECONDS = 300.0  # quanto tempo esperar o RabbitMQ subir (Docker recém-aberto demora)
+CONNECT_RETRY_BASE = 2.0
+CONNECT_RETRY_MAX = 30.0
+
+
+class QueueUnavailable(ConnectionError):
+    """O RabbitMQ não respondeu: a API devolve 503 com uma mensagem clara, em vez de Erro 500."""
+
+
+async def connect(url: str, wait_seconds: float = CONNECT_WAIT_SECONDS, connector: Connect | None = None,
+                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> AbstractRobustConnection:
+    """Conecta no RabbitMQ, tentando de novo (2 s, 4 s, 8 s... até 30 s) enquanto ele sobe, por até `wait_seconds`.
+
+    Sem isso, um worker aberto junto com o Docker morre com "conexão recusada" e não volta mais.
+    """
+    open_connection = connector or aio_pika.connect_robust
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + wait_seconds
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            return await open_connection(url)
+        except (OSError, AMQPError) as exc:
+            delay = min(CONNECT_RETRY_MAX, CONNECT_RETRY_BASE * 2 ** (attempt - 1))
+            if loop.time() + delay > deadline:
+                raise QueueUnavailable(f"RabbitMQ não respondeu depois de {attempt} tentativas: {exc}") from exc
+            log.warning("RabbitMQ ainda não respondeu (%s); nova tentativa em %.0f s", exc, delay)
+            await sleep(delay)
 
 
 async def declare(channel: AbstractChannel) -> None:
@@ -66,15 +98,16 @@ async def consume(channel: AbstractChannel, queue_name: str, handler: Handler, p
 class RabbitPublisher:
     """Publisher da API: conecta no RabbitMQ na primeira mensagem e reaproveita a conexão (reconecta sozinha)."""
 
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, wait_seconds: float = 10.0) -> None:
         self.url = url
+        self.wait_seconds = wait_seconds  # a API não segura o clique por minutos: tenta por alguns segundos
         self._channel: AbstractChannel | None = None
         self._lock = asyncio.Lock()
 
     async def _ready(self) -> AbstractChannel:
         async with self._lock:
             if self._channel is None or self._channel.is_closed:
-                connection = await aio_pika.connect_robust(self.url)
+                connection = await connect(self.url, self.wait_seconds)
                 channel = await connection.channel()
                 await declare(channel)
                 self._channel = channel

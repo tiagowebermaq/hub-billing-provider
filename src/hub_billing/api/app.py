@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 import uuid
 from collections.abc import Awaitable, Callable
@@ -9,7 +10,7 @@ from importlib.resources import files
 from typing import Annotated, Any, Literal, Protocol
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, EmailStr
 
@@ -30,7 +31,7 @@ from hub_billing.domain.permissions import ROLE_DEFAULTS, Permission
 from hub_billing.infra.repository import Repository
 from hub_billing.messaging import topology
 from hub_billing.messaging.envelope import Envelope
-from hub_billing.messaging.rabbit import RabbitPublisher
+from hub_billing.messaging.rabbit import QueueUnavailable, RabbitPublisher
 from hub_billing.webhooks.worker import EVENTS as WEBHOOK_EVENTS
 from hub_billing.workers.handlers import payment_summary
 from hub_billing.workers.mailbox import ClientFactory, client_factory, resolve_config
@@ -172,6 +173,9 @@ class CollectionIn(BaseModel):
     reference_month: str | None = None
 
 
+log = logging.getLogger(__name__)
+
+
 def create_production_app() -> FastAPI:
     """Fábrica usada pelo uvicorn no aplicacao.bat/.sh e no Docker: a API publica no RabbitMQ, onde os workers ouvem."""
     settings = get_settings()
@@ -198,6 +202,13 @@ def create_app(settings: Settings | None = None, publisher: Publisher | None = N
         portal_capture)
     db: Repository = app.state.repo
     mail_factory: ClientFactory = mail_client or client_factory(db)
+
+    @app.exception_handler(QueueUnavailable)
+    async def queue_unavailable(_: Request, exc: QueueUnavailable) -> JSONResponse:
+        log.warning("fila indisponível: %s", exc)
+        return JSONResponse(status_code=503, content={"detail": (
+            "A fila do hub (RabbitMQ) não está respondendo. Confira se o Docker Desktop está aberto, "
+            "rode parar.bat e depois aplicacao.bat, e tente de novo.")})
 
     @app.middleware("http")
     async def correlation_middleware(

@@ -4,7 +4,6 @@ import asyncio
 import logging
 from pathlib import Path
 
-import aio_pika
 import httpx
 from redis.asyncio import Redis
 
@@ -32,7 +31,7 @@ async def _run(name: str) -> None:
     hub_logging.setup(settings.log_level, Path("logs") / f"worker-{name}.log")
     log.info("iniciando worker %s", name)
     load_builtin()
-    connection = await aio_pika.connect_robust(settings.rabbitmq_url)
+    connection = await rabbit.connect(settings.rabbitmq_url)
     channel = await connection.channel()
     await rabbit.declare(channel)
     repo = Repository.from_url(settings.database_url, settings.encryption_key)
